@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>Smart Wallet Tracker</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #0c0f14; color: #e6e8ea;
+  }
+  h1 { margin: 0 0 8px; font-size: 22px; }
+  .muted { color: #8a8f99; font-size: 13px; }
+  .grid { display: grid; gap: 16px; }
+  .grid-2 { grid-template-columns: 1fr 1fr; }
+  .grid-3 { grid-template-columns: repeat(3, 1fr); }
+  .card {
+    background: #161a22; border: 1px solid #232831; border-radius: 8px;
+    padding: 16px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: #c7cad1; font-weight: 600; }
+  input, button, select {
+    background: #1f242d; color: #e6e8ea; border: 1px solid #2d343f;
+    padding: 8px 12px; border-radius: 4px; font-size: 13px;
+  }
+  button { cursor: pointer; }
+  button:hover { background: #2a313c; }
+  button.primary { background: #2d6cdf; border-color: #2d6cdf; }
+  button.primary:hover { background: #3a7ce8; }
+  button.danger { background: transparent; color: #e06060; border-color: #4a2d2d; }
+  button.danger:hover { background: #2a1818; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #232831; }
+  th { color: #8a8f99; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  .badge { display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; }
+  .badge.buy { background: #1f3a2a; color: #5fd187; }
+  .badge.sell { background: #3a1f1f; color: #e06060; }
+  .pnl-pos { color: #5fd187; }
+  .pnl-neg { color: #e06060; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row > input { flex: 1; min-width: 200px; }
+  .mono { font-family: "SF Mono", "Monaco", monospace; font-size: 11px; }
+  .stat-block { display: flex; flex-direction: column; gap: 4px; }
+  .stat-label { color: #8a8f99; font-size: 11px; text-transform: uppercase; }
+  .stat-value { font-size: 18px; font-weight: 600; }
+  .bar-chart { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+  .bar-row { display: grid; grid-template-columns: 80px 1fr 40px; align-items: center; gap: 8px; font-size: 11px; }
+  .bar-fill { height: 14px; background: #2d6cdf; border-radius: 2px; min-width: 2px; }
+  .bar-fill.neg { background: #e06060; }
+  .bar-fill.pos { background: #5fd187; }
+</style>
+</head>
+<body>
+<h1>Smart Wallet Tracker</h1>
+<p class="muted">追踪聪明钱包，反推交易策略</p>
+
+<div class="grid" style="margin-top: 24px;">
+  <div class="card">
+    <h2>添加监控钱包</h2>
+    <div class="row">
+      <input id="newAddr" placeholder="Solana wallet address (32-44 chars)">
+      <input id="newLabel" placeholder="备注 (可选)" style="flex: 0 0 200px;">
+      <button class="primary" onclick="addWallet()">添加</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>追踪中的钱包</h2>
+    <table id="walletsTable">
+      <thead><tr>
+        <th>地址</th><th>备注</th><th>交易数</th><th>最近活动</th><th></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>选中钱包统计</h2>
+    <div class="row" style="margin-bottom: 12px;">
+      <select id="walletSelect" onchange="loadStats()">
+        <option value="">-- 选择钱包 --</option>
+      </select>
+      <button onclick="loadStats()">刷新</button>
+    </div>
+    <div id="statsBox"></div>
+  </div>
+
+  <div class="card">
+    <h2>最近交易</h2>
+    <table id="tradesTable">
+      <thead><tr>
+        <th>时间</th><th>钱包</th><th>方向</th><th>Token</th>
+        <th>SOL</th><th>价格</th><th>RSI</th><th>DEX</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>持仓 (positions)</h2>
+    <table id="positionsTable">
+      <thead><tr>
+        <th>钱包</th><th>Token</th><th>买入</th><th>卖出</th>
+        <th>持仓</th><th>PnL%</th><th>SOL</th><th>状态</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const shortAddr = (s) => s ? `${s.slice(0,4)}...${s.slice(-4)}` : '';
+const fmtTime = (t) => new Date(t * 1000).toLocaleString();
+const fmtPnl = (p) => p == null ? '-' :
+  `<span class="${p>=0?'pnl-pos':'pnl-neg'}">${p>=0?'+':''}${p.toFixed(1)}%</span>`;
+const fmtDuration = (s) => {
+  if (s == null) return '-';
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s/60) + 'm';
+  if (s < 86400) return (s/3600).toFixed(1) + 'h';
+  return (s/86400).toFixed(1) + 'd';
+};
+
+async function api(path, opts = {}) {
+  const r = await fetch('/api' + path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  return r.json();
+}
+
+async function loadWallets() {
+  const ws = await api('/wallets');
+  const tbody = $('#walletsTable tbody');
+  tbody.innerHTML = ws.map(w => `
+    <tr>
+      <td class="mono">${shortAddr(w.address)}</td>
+      <td>${w.label || '-'}</td>
+      <td>${w.trade_count || 0}</td>
+      <td class="muted">${w.last_trade_time ? fmtTime(w.last_trade_time) : '-'}</td>
+      <td>
+        ${w.active
+          ? `<button class="danger" onclick="removeWallet('${w.address}')">停止</button>`
+          : `<button onclick="reactivate('${w.address}')">恢复</button>`}
+      </td>
+    </tr>
+  `).join('');
+
+  // 同步到下拉
+  const sel = $('#walletSelect');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">-- 选择钱包 --</option>' +
+    ws.map(w => `<option value="${w.address}">${shortAddr(w.address)} ${w.label ? '('+w.label+')' : ''}</option>`).join('');
+  sel.value = cur;
+}
+
+async function addWallet() {
+  const address = $('#newAddr').value.trim();
+  const label = $('#newLabel').value.trim();
+  if (!address) return alert('请输入地址');
+  const r = await api('/wallets', { method: 'POST', body: { address, label } });
+  if (r.error) return alert(r.error);
+  $('#newAddr').value = '';
+  $('#newLabel').value = '';
+  loadWallets();
+}
+
+async function removeWallet(addr) {
+  if (!confirm('确认停止追踪 ' + shortAddr(addr) + ' 吗?')) return;
+  await api('/wallets/' + addr, { method: 'DELETE' });
+  loadWallets();
+}
+
+async function reactivate(addr) {
+  await api('/wallets/' + addr + '/reactivate', { method: 'POST' });
+  loadWallets();
+}
+
+async function loadTrades() {
+  const wallet = $('#walletSelect').value;
+  const q = wallet ? '?wallet=' + wallet : '';
+  const trades = await api('/trades' + q + (q ? '&' : '?') + 'limit=50');
+  $('#tradesTable tbody').innerHTML = trades.map(t => `
+    <tr>
+      <td class="muted">${fmtTime(t.block_time)}</td>
+      <td class="mono">${shortAddr(t.wallet)}</td>
+      <td><span class="badge ${t.side}">${t.side.toUpperCase()}</span></td>
+      <td class="mono">${shortAddr(t.token)}</td>
+      <td>${t.sol_amount.toFixed(3)}</td>
+      <td class="mono">${t.price_now ? t.price_now.toExponential(2) : '-'}</td>
+      <td>${t.rsi_7 != null ? t.rsi_7.toFixed(1) : '-'}</td>
+      <td class="muted">${t.dex || '-'}</td>
+    </tr>
+  `).join('');
+}
+
+async function loadPositions() {
+  const wallet = $('#walletSelect').value;
+  const q = wallet ? '?wallet=' + wallet : '';
+  const ps = await api('/positions' + q);
+  $('#positionsTable tbody').innerHTML = ps.map(p => `
+    <tr>
+      <td class="mono">${shortAddr(p.wallet)}</td>
+      <td class="mono">${shortAddr(p.token)}</td>
+      <td class="muted">${fmtTime(p.buy_time)}</td>
+      <td class="muted">${p.sell_time ? fmtTime(p.sell_time) : '-'}</td>
+      <td>${fmtDuration(p.hold_seconds)}</td>
+      <td>${fmtPnl(p.pnl_pct)}</td>
+      <td>${p.buy_sol.toFixed(2)} → ${p.sell_sol ? p.sell_sol.toFixed(2) : '?'}</td>
+      <td><span class="badge ${p.status === 'closed' ? 'buy' : 'sell'}">${p.status}</span></td>
+    </tr>
+  `).join('');
+}
+
+async function loadStats() {
+  const wallet = $('#walletSelect').value;
+  if (!wallet) { $('#statsBox').innerHTML = '<p class="muted">请先选择钱包</p>'; return; }
+
+  const s = await api('/stats/' + wallet);
+  if (s.count === 0) {
+    $('#statsBox').innerHTML = '<p class="muted">尚无已闭合持仓数据</p>';
+    return;
+  }
+
+  const maxBucket = Math.max(...s.pnl_buckets.map(b => b.count));
+  const pnlBars = s.pnl_buckets.map(b => `
+    <div class="bar-row">
+      <div class="muted">${b.from}% ~ ${b.to}%</div>
+      <div><div class="bar-fill ${b.from >= 0 ? 'pos' : 'neg'}" style="width: ${(b.count/maxBucket*100)||0}%"></div></div>
+      <div>${b.count}</div>
+    </div>
+  `).join('');
+
+  const maxHoldBucket = Math.max(...s.hold_buckets.map(b => b.count));
+  const holdBars = s.hold_buckets.map(b => `
+    <div class="bar-row">
+      <div class="muted">${b.from}~${b.to}m</div>
+      <div><div class="bar-fill" style="width: ${(b.count/maxHoldBucket*100)||0}%"></div></div>
+      <div>${b.count}</div>
+    </div>
+  `).join('');
+
+  $('#statsBox').innerHTML = `
+    <div class="grid grid-3" style="gap: 12px;">
+      <div class="stat-block">
+        <div class="stat-label">闭合持仓</div>
+        <div class="stat-value">${s.count}</div>
+      </div>
+      <div class="stat-block">
+        <div class="stat-label">胜率</div>
+        <div class="stat-value">${(s.win_rate*100).toFixed(1)}%</div>
+      </div>
+      <div class="stat-block">
+        <div class="stat-label">平均 PnL</div>
+        <div class="stat-value ${s.avg_pnl_pct>=0?'pnl-pos':'pnl-neg'}">${s.avg_pnl_pct.toFixed(1)}%</div>
+      </div>
+      <div class="stat-block">
+        <div class="stat-label">中位数 PnL</div>
+        <div class="stat-value ${s.median_pnl_pct>=0?'pnl-pos':'pnl-neg'}">${s.median_pnl_pct.toFixed(1)}%</div>
+      </div>
+      <div class="stat-block">
+        <div class="stat-label">平均持仓</div>
+        <div class="stat-value">${fmtDuration(s.avg_hold_min*60)}</div>
+      </div>
+    </div>
+    <h3 style="margin: 20px 0 8px; font-size: 13px; color: #c7cad1;">PnL 分布</h3>
+    <div class="bar-chart">${pnlBars}</div>
+    <h3 style="margin: 20px 0 8px; font-size: 13px; color: #c7cad1;">持仓时长分布</h3>
+    <div class="bar-chart">${holdBars}</div>
+  `;
+}
+
+async function refresh() {
+  await loadWallets();
+  await loadTrades();
+  await loadPositions();
+}
+
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>
